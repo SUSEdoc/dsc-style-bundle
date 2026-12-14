@@ -7,7 +7,7 @@
 // command with --extension, so playbooks need no change. It has two runs:
 //
 // - The PDF run (ANTORA_PDF_RUN=pdf, make pdf or make local-pdf). For each
-//   selected release and language, it makes one PDF: the landing pages of the
+//   product, selected release and language, it makes one PDF: the landing pages of the
 //   release, then each component version that the release pins. It writes the
 //   PDFs and pdf-manifest.json to build/pdf/, and then stops. It does not
 //   publish a site. SVG images with HTML labels or remote images become PNG
@@ -19,6 +19,11 @@
 //
 // The releases come from the product file
 // shared/modules/ROOT/partials/releases/<product>.yml (see planReleases).
+// pdf-options.yml can list more than one product (see productOptions). Then
+// the PDF run makes the PDFs of each product, and writes one manifest.
+//
+// pdf.mk runs this file with node to get the languages of all products:
+// node antora-pdf.js languages pdf-options.yml
 
 const fs = require('node:fs')
 const path = require('node:path')
@@ -60,7 +65,8 @@ module.exports.register = function ({ config = {}, playbook }) {
     BUNDLE_FROZEN: 'true',
   })
 
-  const languages = [].concat(options.languages || ['en'])
+  const products = productOptions(options)
+  const languages = allLanguages(products)
   const fallback = options.fallback_language || 'en'
   // Languages that need a CJK font as fallback font, and line breaks between
   // characters (scripts=cjk). pdf.mk installs the fonts.
@@ -76,19 +82,34 @@ module.exports.register = function ({ config = {}, playbook }) {
     }
     themes[lang] = writeCjkTheme(toolsDir, lang, font)
   }
-  const pdfFiles = [] // { lang, release, outPath, contents, pages }
+  const pdfFiles = [] // { product, lang, release, outPath, contents, pages }
   const assemblerConfigs = [] // filled in when the releases are known
-  let plan // { prefix, landing, releases: [{ release, bucketVersion }] }
+  // One plan for each product:
+  // { product, prefix, landing, title, languages, releases: [{ release, bucket }] }
+  let plans
 
   // Step 1: the PDF nav of each release and language, in the landing copy of
   // the release. The site menu does not list it.
   this.once('contentAggregated', ({ contentAggregate }) => {
-    plan = planReleases(contentAggregate, options, requireFromRepo('js-yaml'))
-    const names = plan.releases.map(({ release }) => `${release.version}@${plan.landing}`)
-    for (const cfg of assemblerConfigs) cfg.componentVersions = names
+    const yaml = requireFromRepo('js-yaml')
+    plans = products.map((p) => ({ ...planReleases(contentAggregate, p, yaml), languages: p.languages }))
+    checkPlans(plans)
+    // The assembler run of a language builds the releases of the products
+    // that have that language.
+    for (const cfg of assemblerConfigs) {
+      cfg.componentVersions = plans
+        .filter((plan) => plan.languages.includes(cfg.assembly.profile))
+        .flatMap((plan) => plan.releases.map(({ release }) => `${release.version}@${plan.landing}`))
+    }
     const navAttributes = { ...playbook.asciidoc?.attributes }
+    for (const plan of plans) {
+      buildNavs(contentAggregate, plan, navAttributes)
+    }
+  })
+
+  function buildNavs (contentAggregate, plan, navAttributes) {
     for (const { release, bucket } of plan.releases) {
-      for (const lang of languages) {
+      for (const lang of plan.languages) {
         const nav = releaseNav(contentAggregate, plan, release, bucket, lang, fallback, navAttributes)
         const template =
           bucket.files.find((f) => f.path === `modules/${lang}/nav.adoc`) ||
@@ -111,17 +132,21 @@ module.exports.register = function ({ config = {}, playbook }) {
       if (origin?.descriptor) {
         origin.descriptor.ext = {
           ...origin.descriptor.ext,
-          assembler: languages.map((lang) => ({ profile: lang, nav: [`modules/${lang}/pdf-release-nav.adoc`] })),
+          assembler: plan.languages.map((lang) => ({ profile: lang, nav: [`modules/${lang}/pdf-release-nav.adoc`] })),
         }
       }
     }
-  })
+  }
 
   // Step 2: the assembler resolves xrefs on the raw source, so it cannot
   // resolve a target that is built from attributes, for example
   // xref:{landing-admc-ref}admission-controller:en:introduction.adoc[].
   // Replace these references in the landing copy of each release.
   this.once('contentClassified', ({ contentCatalog }) => {
+    for (const plan of plans) resolveLandingRefs(contentCatalog, plan)
+  })
+
+  function resolveLandingRefs (contentCatalog, plan) {
     for (const { release } of plan.releases) {
       const files = contentCatalog
         .getFiles()
@@ -144,7 +169,7 @@ module.exports.register = function ({ config = {}, playbook }) {
         if (out !== text) f.contents = Buffer.from(out)
       }
     }
-  })
+  }
 
   // Step 2b: asciidoctor-pdf (prawn-svg) cannot show HTML labels
   // (<foreignObject>, the draw.io default) or load remote images in an SVG.
@@ -152,9 +177,11 @@ module.exports.register = function ({ config = {}, playbook }) {
   // own content catalog and keeps the SVG. The file name does not change.
   this.once('contentClassified', async ({ contentCatalog }) => {
     const versions = new Set()
-    for (const { release } of plan.releases) {
-      versions.add(`${release.version}@${plan.landing}`)
-      for (const [name, version] of Object.entries(release.components)) versions.add(`${version}@${name}`)
+    for (const plan of plans) {
+      for (const { release } of plan.releases) {
+        versions.add(`${release.version}@${plan.landing}`)
+        for (const [name, version] of Object.entries(release.components)) versions.add(`${version}@${name}`)
+      }
     }
     const files = contentCatalog
       .findBy({ family: 'image' })
@@ -173,8 +200,10 @@ module.exports.register = function ({ config = {}, playbook }) {
     // asciidoctor-diagram writes the diagram images to the folder of the
     // assembly file. The assembler does not make that folder.
     this.once('navigationBuilt', () => {
-      for (const { release } of plan.releases) {
-        fs.mkdirSync(path.join(configSource.build.dir, plan.landing, release.version, '_exports'), { recursive: true })
+      for (const plan of plans.filter((it) => it.languages.includes(lang))) {
+        for (const { release } of plan.releases) {
+          fs.mkdirSync(path.join(configSource.build.dir, plan.landing, release.version, '_exports'), { recursive: true })
+        }
       }
     })
     registerPdfExtension.call(this, { config: { configSource } })
@@ -200,8 +229,8 @@ module.exports.register = function ({ config = {}, playbook }) {
         fs.mkdirSync(path.dirname(path.join(siteDir, pdf.outPath)), { recursive: true })
         fs.writeFileSync(path.join(siteDir, pdf.outPath), contents)
       }
-      const { lang, release, outPath, title, pages } = pdf
-      manifest.pdfs.push({ file, lang, release, outPath, title, pages })
+      const { product, lang, release, outPath, title, pages } = pdf
+      manifest.pdfs.push({ file, product, lang, release, outPath, title, pages })
       logger.info(`PDF: ${path.join(outDir, file)} (${Object.keys(pages).length} Antora pages)`)
     }
     fs.writeFileSync(manifestFile, JSON.stringify(manifest, null, 1) + '\n')
@@ -248,9 +277,9 @@ module.exports.register = function ({ config = {}, playbook }) {
   }
 
   function takeExports (contentCatalog, lang) {
-    const exports = contentCatalog.findBy({ family: 'export' }).filter((f) => f.src.component === plan.landing)
-    for (const file of exports) {
-      const release = plan.releases.find((r) => r.release.version === file.src.version)?.release
+    for (const file of contentCatalog.findBy({ family: 'export' })) {
+      const plan = plans.find((it) => it.landing === file.src.component && it.languages.includes(lang))
+      const release = plan?.releases.find((r) => r.release.version === file.src.version)?.release
       if (!release || file.extname !== '.pdf') continue
       const outPath = `${plan.prefix}/${release.version}/${lang}/${plan.prefix}-${release.version}-${lang}.pdf`
       // The pages in the PDF, with their named destination (without "#").
@@ -260,7 +289,7 @@ module.exports.register = function ({ config = {}, playbook }) {
         if (entry) pages[pageKey(page)] = entry.fragment && !entry.root ? entry.fragment.replace(/^#/, '') : ''
       }
       const title = `${plan.title} ${release.version}`
-      pdfFiles.push({ lang, release: release.version, outPath, title, contents: file.contents, pages })
+      pdfFiles.push({ product: plan.product, lang, release: release.version, outPath, title, contents: file.contents, pages })
       contentCatalog.removeFile(file)
     }
   }
@@ -341,7 +370,47 @@ function planReleases (contentAggregate, options, yaml) {
   })
   const prefix = cfg.product.url_prefix || product
   const title = releases[0]?.bucket.title || prefix
-  return { prefix, landing, title, releases }
+  return { product, prefix, landing, title, releases }
+}
+
+// The products of pdf-options.yml: the "products" list, or the one "product".
+// An item of the list is a product name, or an object with product and,
+// optionally, releases and languages. The top-level releases and languages
+// are the defaults.
+function productOptions (options) {
+  if (options.product && options.products) {
+    throw new Error('antora-pdf: pdf-options.yml has product and products. Use one of them.')
+  }
+  const items = options.products ?? (options.product ? [options.product] : [])
+  if (!Array.isArray(items) || !items.length) throw new Error('antora-pdf: pdf-options.yml has no product')
+  return items.map((item) => {
+    const it = typeof item === 'string' ? { product: item } : item || {}
+    if (!it.product) throw new Error('antora-pdf: an item in products has no product')
+    return {
+      product: String(it.product),
+      releases: it.releases ?? options.releases,
+      languages: [].concat(it.languages ?? options.languages ?? ['en']).map(String),
+    }
+  })
+}
+
+// The languages of all products, each one time, in the order of the products.
+function allLanguages (products) {
+  return [...new Set(products.flatMap((p) => p.languages))]
+}
+
+// Two products cannot share a landing component (one PDF nav and one
+// assembler profile in each landing copy) or a URL prefix (the PDF paths).
+function checkPlans (plans) {
+  for (const key of ['landing', 'prefix']) {
+    const seen = new Map()
+    for (const plan of plans) {
+      if (seen.has(plan[key])) {
+        throw new Error(`antora-pdf: products ${seen.get(plan[key])} and ${plan.product} have the same ${key}, ${plan[key]}`)
+      }
+      seen.set(plan[key], plan.product)
+    }
+  }
 }
 
 // "releases: versions": one release for each version of the component, newest
@@ -633,7 +702,25 @@ function formatNow (now = new Date()) {
 // For tests.
 module.exports.expandNavIncludes = expandNavIncludes
 module.exports.planReleases = planReleases
+module.exports.productOptions = productOptions
+module.exports.allLanguages = allLanguages
+module.exports.checkPlans = checkPlans
 module.exports.compareVersions = compareVersions
 module.exports.needsChromium = needsChromium
 module.exports.svgSize = svgSize
 module.exports.pngInSvg = pngInSvg
+
+// For pdf.mk: node antora-pdf.js languages <pdf-options.yml> prints the
+// languages of all products, separated by spaces. It uses js-yaml of the
+// product repository, as the extension does.
+if (require.main === module && process.argv[2] === 'languages') {
+  const optionsFile = path.resolve(process.argv[3] || 'pdf-options.yml')
+  try {
+    const yaml = createRequire(path.join(path.dirname(optionsFile), 'package.json'))('js-yaml')
+    const options = yaml.load(fs.readFileSync(optionsFile, 'utf8')) || {}
+    process.stdout.write(allLanguages(productOptions(options)).join(' ') + '\n')
+  } catch (err) {
+    process.stderr.write(`antora-pdf.js languages: ${err.code === 'MODULE_NOT_FOUND' ? 'no js-yaml. Run: npm ci' : err.message}\n`)
+    process.exitCode = 1
+  }
+}

@@ -40,10 +40,11 @@ PDF_FONT_SHA256 := 5cfa32328cc408a31459fdeacee623684d82ff2b3d84ca80cf5b4ff7b8ff8
 PDF_FONT_FILES := SUSE-Regular SUSE-Bold SUSE-RegularItalic SUSE-BoldItalic \
 	SUSEMono-Regular SUSEMono-Bold SUSEMono-RegularItalic SUSEMono-BoldItalic
 # Noto Sans fonts for Japanese (JP) and Chinese (SC), only for the languages in
-# $(PDF_OPTIONS). google/fonts has variable fonts only; pdf-tools makes static
-# Regular and Bold fonts with fonttools. Change the commit and the checksums
-# together.
-PDF_LANGS := $(shell sed -n 's/^languages:[[:space:]]*\[\(.*\)\].*/\1/p' $(PDF_OPTIONS) 2>/dev/null | tr ',' ' ')
+# $(PDF_OPTIONS), of all products. antora-pdf.js reads the languages with the
+# same YAML parser as the PDF run. google/fonts has variable fonts only;
+# pdf-tools makes static Regular and Bold fonts with fonttools. Change the
+# commit and the checksums together.
+PDF_LANGS := $(if $(filter local deliverable,$(PDF_MODE)),$(shell node $(PDF_DIR)/antora-pdf.js languages $(PDF_OPTIONS) 2>/dev/null))
 PDF_NOTO_COMMIT := 6c1dbe27dcf7d817d4b62cec033ba77fa8e2a5ec
 PDF_NOTO_ja := JP
 PDF_NOTO_zh := SC
