@@ -2,7 +2,7 @@
 
 This folder contains an optional PDF build for product documentation. The PDF build is off until a product repository activates it.
 
-For each release and language, the build makes one PDF: the landing pages of the release, then each component version that the release pins. For a product whose releases are the versions of one component, the PDF is that component version. Web sites do not publish this folder, because it is not in `supplemental-files/`.
+For each product, release and language, the build makes one PDF: the landing pages of the release, then each component version that the release pins. For a product whose releases are the versions of one component, the PDF is that component version. Web sites do not publish this folder, because it is not in `supplemental-files/`.
 
 ## Requirements
 
@@ -117,6 +117,26 @@ attributes: {}                  # more AsciiDoc attributes for the PDF
 ```
 
 The environment variable `ANTORA_PDF_MODE` overrides `mode`.
+
+### More than one product
+
+A site that has more than one product, for example a publishing playbook, can make the PDFs of each product in one PDF run. Use `products` in place of `product`:
+
+```yaml
+releases: latest                # the default for each product
+languages: [en]                 # the default for each product
+products:
+  - suse-security               # a product name: the defaults apply
+  - product: rancher-manager    # or an object that sets its own values
+    releases: [v2.14]
+    languages: [en, zh]
+```
+
+- Each product needs a product file in the `shared` component.
+- `releases` and `languages` of an item replace the top-level values. The other options are the same for all products.
+- The run writes one `pdf-manifest.json` for all products. Each PDF in the manifest has a `product` field.
+- Two products cannot have the same landing component or the same URL prefix. The build stops with an error.
+- `pdf.mk` installs the CJK fonts for the languages of all products. It runs `node antora-pdf.js languages pdf-options.yml` to get them. This command needs `js-yaml` in the product repository (`npm ci`).
 
 ## How it works
 

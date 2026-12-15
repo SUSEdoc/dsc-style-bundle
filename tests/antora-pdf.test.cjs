@@ -101,6 +101,51 @@ test('a missing product or product file is an error', () => {
   assert.throws(() => planReleases([bucket('shared', 'latest')], { product: 'x' }, yaml), /no modules\/ROOT\/partials\/releases\/x.yml/)
 })
 
+// More than one product in pdf-options.yml.
+const { productOptions, allLanguages, checkPlans } = require('../pdf/antora-pdf.js')
+
+test('one product gives one item with the top-level releases and languages', () => {
+  assert.deepEqual(productOptions({ product: 'suse-security', releases: 'all', languages: ['en', 'ja'] }), [
+    { product: 'suse-security', releases: 'all', languages: ['en', 'ja'] },
+  ])
+  assert.deepEqual(productOptions({ product: 'x' }), [{ product: 'x', releases: undefined, languages: ['en'] }])
+})
+
+test('a products list uses the top-level values as defaults', () => {
+  const products = productOptions({
+    releases: 'latest',
+    languages: 'en',
+    products: ['suse-security', { product: 'rancher-manager', releases: ['v2.14'], languages: ['en', 'zh'] }],
+  })
+  assert.deepEqual(products, [
+    { product: 'suse-security', releases: 'latest', languages: ['en'] },
+    { product: 'rancher-manager', releases: ['v2.14'], languages: ['en', 'zh'] },
+  ])
+  assert.deepEqual(allLanguages(products), ['en', 'zh'])
+})
+
+test('product and products together, an empty list, or an item without product is an error', () => {
+  assert.throws(() => productOptions({ product: 'a', products: ['b'] }), /has product and products/)
+  assert.throws(() => productOptions({ products: [] }), /has no product/)
+  assert.throws(() => productOptions({}), /has no product/)
+  assert.throws(() => productOptions({ products: [{ languages: ['en'] }] }), /an item in products has no product/)
+})
+
+test('two products with the same landing component or URL prefix are an error', () => {
+  const plan = (product, landing, prefix) => ({ product, landing, prefix })
+  assert.doesNotThrow(() => checkPlans([plan('a', 'la', 'pa'), plan('b', 'lb', 'pb')]))
+  assert.throws(() => checkPlans([plan('a', 'l', 'pa'), plan('b', 'l', 'pb')]), /products a and b have the same landing, l/)
+  assert.throws(() => checkPlans([plan('a', 'la', 'p'), plan('b', 'lb', 'p')]), /products a and b have the same prefix, p/)
+})
+
+test('planReleases gives the product name', () => {
+  const aggregate = [
+    bucket('shared', 'latest', {}, [releaseFile('rancher-manager', { product: { component: 'rancher-manager' }, releases: 'versions' })]),
+    bucket('rancher-manager', 'v2.14'),
+  ]
+  assert.equal(planReleases(aggregate, { product: 'rancher-manager' }, yaml).product, 'rancher-manager')
+})
+
 // SVG images that prawn-svg cannot draw: HTML labels and remote images.
 const { needsChromium, svgSize, pngInSvg } = require('../pdf/antora-pdf.js')
 
